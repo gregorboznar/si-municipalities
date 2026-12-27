@@ -1,0 +1,100 @@
+name: Deploy to glab
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-glab
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Build backend release binaries
+        working-directory: backend
+        run: cargo build --release --bins
+
+      - name: Package artifacts
+        run: |
+          mkdir -p dist/bin
+          cp backend/target/release/si-municipalities-backend dist/bin/
+          cp backend/target/release/seed dist/bin/
+          cp backend/target/release/etl dist/bin/
+          tar -czf dist/frontend.tar.gz \
+            --exclude=node_modules \
+            --exclude=.nuxt \
+            --exclude=.output \
+            -C frontend .
+
+      - name: Setup SSH key
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload binaries and frontend source
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "mkdir -p /tmp/si-mun-bin"
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" \
+            dist/bin/si-municipalities-backend \
+            dist/bin/seed \
+            dist/bin/etl \
+            "$SSH_USER@$SSH_HOST:/tmp/si-mun-bin/"
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" \
+            dist/frontend.tar.gz \
+            "$SSH_USER@$SSH_HOST:/var/www/si-municipalities/frontend.tar.gz"
+
+      - name: Rebuild frontend and restart PM2 services
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'EOF'
+            set -euo pipefail
+            chmod +x /tmp/si-mun-bin/*
+            mv -f /tmp/si-mun-bin/* /var/www/si-municipalities/backend/bin/
+            rmdir /tmp/si-mun-bin
+
+            rm -rf /var/www/si-municipalities/frontend/*
+            tar -xzf /var/www/si-municipalities/frontend.tar.gz -C /var/www/si-municipalities/frontend
+            rm -f /var/www/si-municipalities/frontend.tar.gz
+
+            cd /var/www/si-municipalities/frontend
+            npm ci --no-audit --no-fund
+            NUXT_PUBLIC_API_BASE=https://obcine.glab.si/api npm run build
+
+            pm2 restart si-municipalities-api --update-env
+            pm2 restart si-municipalities-frontend --update-env
+            pm2 save
+
+            sleep 2
+            curl -fsS https://obcine.glab.si/health
+            echo ""
+          EOF
