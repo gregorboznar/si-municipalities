@@ -56,7 +56,7 @@ pub struct DemographicsRecord {
     pub net_income_per_capita: f64,
     pub higher_education_pct: f64,
     pub foreign_citizens_pct: f64,
-    pub unemployment_rate: f64,
+    pub unemployment_rate: Option<f64>,
     pub source: String,
 }
 

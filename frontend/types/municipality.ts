@@ -51,7 +51,7 @@ export interface DemographicsRecord {
   net_income_per_capita: number
   higher_education_pct: number
   foreign_citizens_pct: number
-  unemployment_rate: number
+  unemployment_rate: number | null
   source: string
 }
 

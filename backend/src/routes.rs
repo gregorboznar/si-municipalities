@@ -271,7 +271,7 @@ pub async fn get_municipality_by_slug(
         net_income_per_capita: latest_demo.map(|d| d.net_income_per_capita),
         higher_education_pct: latest_demo.map(|d| d.higher_education_pct),
         foreign_citizens_pct: latest_demo.map(|d| d.foreign_citizens_pct),
-        unemployment_rate: latest_demo.map(|d| d.unemployment_rate),
+        unemployment_rate: latest_demo.and_then(|d| d.unemployment_rate),
         latest_payments_year: latest_payment.map(|p| p.year),
         latest_total_payments: latest_payment.map(|p| p.total_amount),
         latest_payments_per_capita,
