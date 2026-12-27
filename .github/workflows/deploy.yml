@@ -42,42 +42,62 @@ jobs:
             --exclude=.output \
             -C frontend .
 
-      - name: Setup SSH key
+      - name: Setup SSH
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
         run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s\n' "${SSH_KEY//$'\r'/}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
           ssh-keygen -y -f ~/.ssh/id_deploy >/dev/null
-          ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" >> ~/.ssh/known_hosts
+
+          HOST_ENTRY="$SSH_HOST"
+          if [ "$SSH_PORT" != "22" ]; then
+            HOST_ENTRY="[$SSH_HOST]:$SSH_PORT"
+          fi
+
+          {
+            printf '%s %s\n' "$HOST_ENTRY" "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAKmVWP+Ok6lwhZ1l+dnpT1q6Usuv/f50JFEnWxWCS1C"
+            printf '%s %s\n' "$HOST_ENTRY" "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBA6yHZUjoDhtG7nJPlf1/40JcZTE6YLGjd6GcjxC77wexJDh5vh/z+xEqMtVv+L0qSUnZiNRVeXciL7Axzd7M54="
+            printf '%s %s\n' "$HOST_ENTRY" "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDHD/Ty/HDqqvFREU/9UVxsErI0KzTsZXmZFnh9Uv16CB+T/tYwBibgYEYZYLtcpoJRvpsipMdLR9doVEvw/cYS2YksZrPayHV0WxLSoHTOkXOf3is7eXjQ5fsYJdWH5UVtF4ZyHu2yoIWPsErHzooAKApInDOWaZmewiLq7WJgNDHRhwZU7IuqZ8QnbCYt2KmFt0BSD0F9YZJZpkI86EJaNCU3kcsLSYoWaYGWZrRdymhN2WHYp10F1CR/t73aZKoOBdGzgNbXFqtHiXzj8xY0bwuoDfRBdx3bIit0EnaEorVQCGpkOjxpLeiyf1mGr6U4AuU9Dq+l2ExBUybD/ISVZuH9hfAYaoKOsCqHgn9J1NLIIxmAwQ/zpxE6ldIwRJtWJszjzx97OaYCcBN9R4xDPYRpm4Rv4BW+mqMIr5DVRLBYKkFn643MRpnr3iVxosNJiQv0h17rL3BMZ8Wq6SH16hgWKyJ+5ZLuCdbVMbWe7B0J2GQuxmjfAFI8PjfmlI8="
+          } > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          {
+            printf '%s\n' "Host deploy-target"
+            printf '%s\n' "  HostName $SSH_HOST"
+            printf '%s\n' "  User $SSH_USER"
+            printf '%s\n' "  Port $SSH_PORT"
+            printf '%s\n' "  IdentityFile ~/.ssh/id_deploy"
+            printf '%s\n' "  IdentitiesOnly yes"
+            printf '%s\n' "  BatchMode yes"
+            printf '%s\n' "  StrictHostKeyChecking yes"
+            printf '%s\n' "  UserKnownHostsFile ~/.ssh/known_hosts"
+            printf '%s\n' "  ConnectTimeout 20"
+            printf '%s\n' "  ServerAliveInterval 15"
+            printf '%s\n' "  ServerAliveCountMax 4"
+          } > ~/.ssh/config
+          chmod 600 ~/.ssh/config
 
       - name: Upload binaries and frontend source
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
         run: |
-          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "mkdir -p /tmp/si-mun-bin"
-          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" \
-            dist/bin/si-municipalities-backend \
+          set -euo pipefail
+          ssh deploy-target "mkdir -p /tmp/si-mun-bin"
+          scp dist/bin/si-municipalities-backend \
             dist/bin/seed \
             dist/bin/etl \
-            "$SSH_USER@$SSH_HOST:/tmp/si-mun-bin/"
-          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" \
-            dist/frontend.tar.gz \
-            "$SSH_USER@$SSH_HOST:/var/www/si-municipalities/frontend.tar.gz"
+            deploy-target:/tmp/si-mun-bin/
+          scp dist/frontend.tar.gz \
+            deploy-target:/var/www/si-municipalities/frontend.tar.gz
 
       - name: Rebuild frontend and restart PM2 services
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
         run: |
-          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'bash -s' <<'EOF'
+          ssh deploy-target 'bash -s' <<'EOF'
             set -euo pipefail
             chmod +x /tmp/si-mun-bin/*
             mv -f /tmp/si-mun-bin/* /var/www/si-municipalities/backend/bin/
